@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>QR Scanner with Location Check</title>
+<style>
+  :root {
+    --bg: #071018;
+    --muted: #9aa6b2;
+    --accent: #06b6d4;
+  }
+  body {
+    margin: 18px;
+    font-family: Inter, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+    background: linear-gradient(180deg, #071018, #04101a);
+    color: #e6eef3;
+  }
+  .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+  }
+  h1 {
+    margin: 0 0 6px;
+    font-size: 20px;
+  }
+  .row {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .card {
+    background: rgba(255, 255, 255, 0.02);
+    padding: 12px;
+    border-radius: 10px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+    flex: 1;
+  }
+  video {
+    width: 100%;
+    height: 360px;
+    background: #000;
+    object-fit: cover;
+    border-radius: 8px;
+  }
+  canvas.debug {
+    position: absolute;
+    left: 12px;
+    top: 98px;
+    pointer-events: none;
+  }
+  .controls {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+  }
+  button, select {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    padding: 8px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #022;
+    border: none;
+  }
+  #result {
+    font-family: monospace;
+    background: rgba(255, 255, 255, 0.02);
+    padding: 10px;
+    border-radius: 8px;
+    min-height: 56px;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+  .muted {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .small {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  ul#history {
+    max-height: 200px;
+    overflow: auto;
+    padding-left: 14px;
+    margin: 8px 0;
+  }
+  ul#history li {
+    margin-bottom: 4px;
+    font-family: monospace;
+  }
+  .statusline {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .label {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .detector {
+    font-weight: 700;
+    color: var(--accent);
+  }
+  @media(max-width: 900px) {
+    .row {
+      flex-direction: column;
+    }
+    video {
+      height: 260px;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>QR Scanner with Location Check</h1>
+  <div class="muted">
+    Camera scanning with location-based acceptance.<br>
+    Only QR codes with coordinates near your device (within 50m) will be accepted.<br>
+    Press <strong>Scan Once</strong> to scan a single frame.<br>
+    You can export scan history as PDF or Excel.
+  </div>
+
+  <div class="row" style="margin-top: 12px;">
+    <div class="card" style="position: relative; min-width: 420px; max-width: 640px;">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay" class="debug" style="display: block; position: absolute; left: 12px; top: 12px;"></canvas>
+
+      <div class="controls" style="margin-top: 12px;">
+        <label class="small">Camera:</label>
+        <select id="cameraSelect"></select>
+        <button id="startBtn" class="btn-primary">Start</button>
+        <button id="stopBtn">Stop</button>
+        <button id="scanOnceBtn">Scan Once</button>
+        <button id="toggleFlash">Toggle Flash</button>
+        <button id="scanImageBtn">Scan Image</button>
+        <input id="filePicker" type="file" accept="image/*" style="display:none">
+      </div>
+
+      <div class="statusline">
+        <div class="label">Status:</div><div id="status" class="small muted">Initializing…</div>
+        <div class="label">Detector:</div><div id="detectorType" class="detector">—</div>
+      </div>
+    </div>
+
+    <div class="card" style="max-width: 320px;">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <div><strong>Result</strong><div class="small muted">Latest decoded value</div></div>
+        <button id="copyBtn" class="btn-primary">Copy</button>
+      </div>
+      <div id="result" style="margin-top: 10px;">—</div>
+
+      <hr style="opacity: 0.06; margin: 12px 0;">
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;">
+        <strong>History</strong>
+        <div>
+          <button id="exportPdfBtn" class="btn-primary" style="font-size:12px; padding:6px 8px; margin-right:6px;">Export PDF</button>
+          <button id="exportExcelBtn" class="btn-primary" style="font-size:12px; padding:6px 8px;">Export Excel</button>
+        </div>
+      </div>
+      <ul id="history"></ul>
+
+      <div style="margin-top: 8px;">
+        <div class="small muted">Open console (F12) for logs if detection fails.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- External libraries -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<script>
+(async function() {
+  // Elements
+  const video = document.getElementById('video');
+  const overlay = document.getElementById('overlay');
+  const cameraSelect = document.getElementById('cameraSelect');
+  const statusEl = document.getElementById('status');
+  const detectorTypeEl = document.getElementById('detectorType');
+  const resultEl = document.getElementById('result');
+  const historyEl = document.getElementById('history');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const scanOnceBtn = document.getElementById('scanOnceBtn');
+  const copyBtn = document.getElementById('copyBtn');
+  const toggleFlashBtn = document.getElementById('toggleFlash');
+  const scanImageBtn = document.getElementById('scanImageBtn');
+  const filePicker = document.getElementById('filePicker');
+  const exportPdfBtn = document.getElementById('exportPdfBtn');
+  const exportExcelBtn = document.getElementById('exportExcelBtn');
+
+  // State
+  let stream = null;
+  let scanning = false;
+  let selectedDeviceId = null;
+  let barcodeDetector = null; // native detector
+  let useNative = false;
+  let decodeInterval = null;
+  const DEBOUNCE_MS = 3000; // 3 seconds debounce between same scans
+  let lastScanned = '';
+  let lastScanTime = 0;
+
+  // History data - array of objects {time: string, name: string, id: string}
+  const scanHistoryData = [];
+
+  // Utility: format current time as "h:mm AM/PM"
+  function getCurrentTimeFormatted() {
+    const d = new Date();
+    let h = d.getHours();
+    const m = d.getMinutes().toString().padStart(2, '0');
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12;
+    if (h === 0) h = 12;
+    return `${h}:${m} ${ampm}`;
+  }
+
+  // Status helpers
+  const setStatus = s => { statusEl.textContent = s; console.debug('[status]', s); };
+  const setDetector = s => { detectorTypeEl.textContent = s; console.debug('[detector]', s); };
+
+  // Distance calculator (Haversine formula)
+  function getDistanceFromLatLonInMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000; // Earth radius in meters
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a =
+      Math.sin(dLat/2) * Math.sin(dLat/2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  }
+
+  // Add to history (avoid duplicates by full text)
+  function addToHistory(text) {
+    if (!text) return;
+    const time = getCurrentTimeFormatted();
+    scanHistoryData.push({ time, text });
+    updateHistoryUI();
+  }
+
+  // Update history UI
+  function updateHistoryUI() {
+    historyEl.innerHTML = '';
+    for (let i = scanHistoryData.length - 1; i >= 0; i--) {
+      const e = scanHistoryData[i];
+      const li = document.createElement('li');
+      li.textContent = `${e.time}  ${e.text}`;
+      historyEl.appendChild(li);
+    }
+  }
+
+  // Async get device position
+  const getDevicePosition = () => new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, {
+      enableHighAccuracy: true,
+      timeout: 10000,
+      maximumAge: 0,
+    });
+  });
+
+  // Updated setResult with location check
+  async function setResult(text) {
+    if (!text) {
+      resultEl.textContent = '—';
+      setStatus('No QR data');
+      return;
+    }
+
+    // Extract coordinates from text (expects "lat,lon" somewhere)
+    const coords = text.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+    if (!coords) {
+      resultEl.textContent = text;
+      setStatus("Rejected: QR missing coordinates");
+      return;
+    }
+    const qrLat = parseFloat(coords[1]);
+    const qrLon = parseFloat(coords[2]);
+
+    if (!navigator.geolocation) {
+      resultEl.textContent = text;
+      setStatus("Cannot verify location: Geolocation unsupported");
+      return;
+    }
+
+    try {
+      const pos = await getDevicePosition();
+      const deviceLat = pos.coords.latitude;
+      const deviceLon = pos.coords.longitude;
+
+      const distance = getDistanceFromLatLonInMeters(deviceLat, deviceLon, qrLat, qrLon);
+      const thresholdMeters = 50; // distance limit
+
+      if (distance <= thresholdMeters) {
+        resultEl.textContent = text;
+        setStatus(`Accepted: Within ${distance.toFixed(1)} meters`);
+        addToHistory(text);
+      } else {
+        resultEl.textContent = text;
+        setStatus(`Rejected: Too far (${distance.toFixed(1)} meters)`);
+      }
+    } catch (err) {
+      resultEl.textContent = text;
+      setStatus("Error getting device location: " + err.message);
+    }
+  }
+
+  // Native BarcodeDetector support check for qr_code
+  async function nativeSupportsQRCode() {
+    if (!('BarcodeDetector' in window)) return false;
+    try {
+      const formats = await BarcodeDetector.getSupportedFormats();
+      return formats && formats.includes('qr_code');
+    } catch {
+      return false;
+    }
+  }
+
+  // Populate available cameras in select
+  async function listCameras() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === 'videoinput');
+      cameraSelect.innerHTML = '';
+      cams.forEach((c, i) => {
+        const opt = document.createElement('option');
+        opt.value = c.deviceId;
+        opt.textContent = c.label || `Camera ${i + 1}`;
+        cameraSelect.appendChild(opt);
+      });
+      if (cams.length) {
+        cameraSelect.value = selectedDeviceId || cams[0].deviceId;
+      }
+    } catch (err) {
+      console.warn('enumerateDevices failed', err);
+    }
+  }
+
+  // Start camera with selected deviceId
+  async function startCamera(deviceId) {
+    stopCamera();
+    setStatus('Requesting camera...');
+    const constraints = { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } };
+    if (deviceId) constraints.video.deviceId = { exact: deviceId };
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      video.srcObject = stream;
+      selectedDeviceId = deviceId || selectedDeviceId;
+      await video.play();
+      await listCameras();
+
+      const hasNativeQR = await nativeSupportsQRCode();
+      if (hasNativeQR) {
+        try {
+          barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
+          useNative = true;
+          setDetector('native BarcodeDetector (qr_code)');
+        } catch (e) {
+          console.warn('Failed to construct BarcodeDetector for qr_code', e);
+          barcodeDetector = null;
+          useNative = false;
+        }
+      } else {
+        setDetector('jsQR fallback (loading if needed)');
+        await ensureJsQR();
+        useNative = false;
+      }
+
+      overlay.width = video.videoWidth || 640;
+      overlay.height = video.videoHeight || 360;
+
+      startDecodingLoop();
+      setStatus('Camera started');
+    } catch (err) {
+      console.error('startCamera error', err);
+      setStatus('Camera error: ' + (err && err.message ? err.message : err));
+    }
+  }
+
+  // Stop camera and decoding
+  function stopCamera() {
+    scanning = false;
+    if (decodeInterval) {
+      clearInterval(decodeInterval);
+      decodeInterval = null;
+    }
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+    video.srcObject = null;
+    setStatus('Camera stopped');
+  }
+
+  // Toggle torch if supported
+  async function toggleTorch() {
+    if (!stream) return setStatus('No camera');
+    const track = stream.getVideoTracks()[0];
+    if (!track) return setStatus('No video track');
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (!caps.torch) return setStatus('Torch not supported on this device');
+    try {
+      const settings = track.getSettings();
+      const current = settings.torch || false;
+      await track.applyConstraints({ advanced: [{ torch: !current }] });
+      setStatus('Toggled torch');
+    } catch (e) {
+      console.warn('toggleTorch error', e);
+      setStatus('Torch error: ' + (e && e.message ? e.message : e));
+    }
+  }
+
+  // Draw bounding box on overlay (jsQR)
+  function drawBox(location) {
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    if (!location) return;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#06b6d4';
+    ctx.beginPath();
+    ctx.moveTo(location.topLeftCorner.x, location.topLeftCorner.y);
+    ctx.lineTo(location.topRightCorner.x, location.topRightCorner.y);
+    ctx.lineTo(location.bottomRightCorner.x, location.bottomRightCorner.y);
+    ctx.lineTo(location.bottomLeftCorner.x, location.bottomLeftCorner.y);
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  // Load jsQR if not loaded
+  function ensureJsQR() {
+    return new Promise((resolve, reject) => {
+      if (window.jsQR) return resolve();
+      const s = document.createElement('script');
+      s.src = 'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js';
+      s.onload = () => { console.debug('jsQR loaded'); resolve(); };
+      s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+
+  // Decode from video frame using jsQR fallback
+  function decodeJsQRFromVideo() {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const code = jsQR(imageData.data, imageData.width, imageData.height);
+    if (code) {
+      drawBox(code.location);
+      return code.data;
+    } else {
+      drawBox(null);
+      return null;
+    }
+  }
+
+  // Decode from video frame using native BarcodeDetector
+  async function decodeNative() {
+    if (!barcodeDetector || !video.videoWidth || !video.videoHeight) return null;
+    try {
+      const results = await barcodeDetector.detect(video);
+      if (results && results.length > 0) {
+        const qr = results[0];
+        const rect = qr.boundingBox;
+        const ctx = overlay.getContext('2d');
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#06b6d4';
+        ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
+        return qr.rawValue;
+      }
+    } catch (err) {
+      console.warn('native decode error', err);
+    }
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    return null;
+  }
+
+  // Main decoding loop
+  function startDecodingLoop() {
+    if (decodeInterval) clearInterval(decodeInterval);
+    scanning = true;
+    decodeInterval = setInterval(async () => {
+      if (!scanning) return;
+      let decoded = null;
+      if (useNative) {
+        decoded = await decodeNative();
+      } else {
+        decoded = decodeJsQRFromVideo();
+      }
+      if (decoded) {
+        const now = Date.now();
+        if (decoded !== lastScanned || (now - lastScanTime) > DEBOUNCE_MS) {
+          lastScanned = decoded;
+          lastScanTime = now;
+          setResult(decoded);
+        }
+      }
+    }, 500);
+  }
+
+  // Scan once on demand
+  async function scanOnce() {
+    if (!video.videoWidth || !video.videoHeight) return setStatus('No video frame');
+    let decoded = null;
+    if (useNative) {
+      decoded = await decodeNative();
+    } else {
+      decoded = decodeJsQRFromVideo();
+    }
+    if (decoded) {
+      setResult(decoded);
+    } else {
+      setStatus('No QR detected');
+    }
+  }
+
+  // Copy last result to clipboard
+  async function copyResult() {
+    if (!resultEl.textContent || resultEl.textContent === '—') return;
+    try {
+      await navigator.clipboard.writeText(resultEl.textContent);
+      setStatus('Copied to clipboard');
+    } catch {
+      setStatus('Copy failed');
+    }
+  }
+
+  // Export history to PDF
+  function exportPdf() {
+    if (scanHistoryData.length === 0) return setStatus('No history to export');
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF();
+    const rows = scanHistoryData.map(e => [e.time, e.text]);
+    doc.autoTable({
+      head: [['Time', 'Scanned Data']],
+      body: rows,
+      theme: 'grid',
+      styles: { fontSize: 10 },
+    });
+    doc.save(`ScanHistory_${Date.now()}.pdf`);
+    setStatus('Exported PDF');
+  }
+
+  // Export history to Excel
+  function exportExcel() {
+    if (scanHistoryData.length === 0) return setStatus('No history to export');
+    const wb = XLSX.utils.book_new();
+    const wsData = [['Time', 'Scanned Data']];
+    scanHistoryData.forEach(e => wsData.push([e.time, e.text]));
+    const ws = XLSX.utils.aoa_to_sheet(wsData);
+    XLSX.utils.book_append_sheet(wb, ws, 'ScanHistory');
+    XLSX.writeFile(wb, `ScanHistory_${Date.now()}.xlsx`);
+    setStatus('Exported Excel');
+  }
+
+  // Scan image from file input
+  function scanImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = function() {
+        const img = new Image();
+        img.onload = async function() {
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          ctx.drawImage(img, 0, 0);
+          let decoded = null;
+          if (useNative) {
+            try {
+              const bitmap = await createImageBitmap(img);
+              const results = await barcodeDetector.detect(bitmap);
+              if (results && results.length > 0) {
+                decoded = results[0].rawValue;
+              }
+            } catch (e) {
+              console.warn('native decode from image failed', e);
+            }
+          }
+          if (!decoded && window.jsQR) {
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const code = jsQR(imageData.data, imageData.width, imageData.height);
+            if (code) {
+              decoded = code.data;
+            }
+          }
+          if (decoded) resolve(decoded);
+          else reject('No QR code detected in image');
+        };
+        img.onerror = () => reject('Failed to load image');
+        img.src = reader.result;
+      };
+      reader.onerror = () => reject('Failed to read file');
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Event handlers
+  startBtn.onclick = () => {
+    startCamera(cameraSelect.value);
+  };
+  stopBtn.onclick = () => {
+    stopCamera();
+  };
+  scanOnceBtn.onclick = async () => {
+    if (!stream) return setStatus('Camera not started');
+    await scanOnce();
+  };
+  copyBtn.onclick = copyResult;
+  toggleFlashBtn.onclick = toggleTorch;
+  scanImageBtn.onclick = () => {
+    filePicker.click();
+  };
+  filePicker.onchange = async (e) => {
+    if (e.target.files.length === 0) return;
+    try {
+      setStatus('Scanning image...');
+      const decoded = await scanImageFile(e.target.files[0]);
+      await setResult(decoded);
+    } catch (err) {
+      setStatus(err);
+    }
+    filePicker.value = '';
+  };
+  exportPdfBtn.onclick = exportPdf;
+  exportExcelBtn.onclick = exportExcel;
+
+  cameraSelect.onchange = () => {
+    startCamera(cameraSelect.value);
+  };
+
+  // Initialize: list cameras
+  await listCameras();
+  setStatus('Ready, select camera and press Start');
+})();
+</script>
+
+</body>
+</html>
